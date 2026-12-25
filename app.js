@@ -36,8 +36,8 @@ const allErr=()=>days.flatMap(d=>(D['err_'+d.id]?.items||[]).map(e=>({...e,n:d.n
 
 // ---- Bản ghi âm giữ trong IndexedDB của máy này ----
 const mem={};const idb=()=>new Promise((y,n)=>{const r=indexedDB.open('ielts-21-rec',1);r.onupgradeneeded=()=>r.result.createObjectStore('r');r.onsuccess=()=>y(r.result);r.onerror=()=>n(r.error)});
-const recPut=async(k,b)=>{mem[k]=b;try{const d=await idb();await new Promise((y,n)=>{const t=d.transaction('r','readwrite');t.objectStore('r').put(b,k);t.oncomplete=y;t.onerror=n});return true}catch{return false}};
-const recGet=async k=>{if(mem[k])return mem[k];try{const d=await idb();return await new Promise((y,n)=>{const q=d.transaction('r').objectStore('r').get(k);q.onsuccess=()=>y(q.result);q.onerror=n})}catch{}};
+const recPut=async(k,b)=>{mem[k]=b;if(window.APP)return APP.recPut(k,b);try{const d=await idb();await new Promise((y,n)=>{const t=d.transaction('r','readwrite');t.objectStore('r').put(b,k);t.oncomplete=y;t.onerror=n});return true}catch{return false}};
+const recGet=async k=>{if(mem[k])return mem[k];if(window.APP)return APP.recGet(k);try{const d=await idb();return await new Promise((y,n)=>{const q=d.transaction('r').objectStore('r').get(k);q.onsuccess=()=>y(q.result);q.onerror=n})}catch{}};
 
 const voices=()=>window.speechSynthesis?speechSynthesis.getVoices().filter(v=>/^en/i.test(v.lang)):[];
 const pickVoice=()=>{const a=voices();return a.find(v=>v.name===pref('voice'))||a.find(v=>v.lang==='en-GB')||a[0]};
@@ -49,7 +49,7 @@ let sample=null;
 const askBox=(label,make,seen=t=>t)=>{const box=h('div',{class:'askbox'});const draw=()=>{if(!box.isConnected&&box._was)return;box._was=true;
   const out=h('div',{class:'said',hidden:true,'aria-live':'polite'}),b=h('button',{class:'main',type:'button'},sample?label:'Copy để nhờ Claude chấm');
   b.onclick=async()=>{const m=make();if(!sample){try{await navigator.clipboard.writeText(m);b.textContent='Đã copy, dán vào chat với Claude'}catch{out.hidden=false;out.textContent=m;b.textContent='Copy phần bên dưới'}return}
-   b.disabled=true;out.hidden=false;out.textContent='Claude đang đọc bài…';try{const r=await sample(m,{modelTier:'default',onText:({text})=>out.textContent=seen(text)});out.textContent=seen(r.text,true);b.textContent='Chấm lại'}catch(e){out.textContent=e.code==='rate_limited'?'Bạn đã dùng hết lượt lúc này. Thử lại sau ít phút.':e.code==='not_granted'?'Bạn chưa cho phép trang này gọi Claude, nên chưa chấm được.':'Chưa chấm được. Bài của bạn vẫn được lưu, hãy thử lại.'}b.disabled=false};
+   b.disabled=true;out.hidden=false;out.textContent='Claude đang đọc bài…';try{const r=await sample(m,{modelTier:'default',onText:({text})=>out.textContent=seen(text)});out.textContent=seen(r.text,true);b.textContent='Chấm lại'}catch(e){out.textContent=e.app||(e.code==='rate_limited'?'Bạn đã dùng hết lượt lúc này. Thử lại sau ít phút.':e.code==='not_granted'?'Bạn chưa cho phép trang này gọi Claude, nên chưa chấm được.':'Chưa chấm được. Bài của bạn vẫn được lưu, hãy thử lại.')}b.disabled=false};
   box.replaceChildren(b,out)};box._draw=draw;draw();return box};
 const RULE='Trả lời bằng tiếng Việt, chữ thường không dùng ký hiệu markdown, câu ngắn, dễ hiểu. Không viết lại cả bài. Nêu 1 điểm tốt. Sau đó nêu đúng 3 lỗi quan trọng nhất, mỗi lỗi gồm: trích câu của tôi, sửa thế nào, vì sao. Cuối cùng nêu 1 việc nên luyện ngày mai.';
 
@@ -61,13 +61,28 @@ const nextOf=()=>{const d=days.find(d=>nDone(d)<STEPS.length);return d&&[d,STEPS
 const after=(d,s)=>{const i=STEPS.findIndex(x=>x[0]===s);return STEPS.slice(i+1).find(x=>!done(d,x[0]))};
 const seg=d=>h('span',{class:'seg',role:'img','aria-label':`Xong ${nDone(d)} trên ${STEPS.length} bước`},STEPS.map(s=>h('i',{class:done(d,s[0])?'on':''})));
 
+// ---- Chuyển tiến độ giữa web, app Windows và máy khác. window.APP chỉ có trong app Windows ----
+let moveMsg='';
+const takeIn=txt=>{let o;try{o=JSON.parse(txt.trim())}catch{return null}const r=o?.tienDo;if(o?.app!=='ielts-21-ngay'||!r||typeof r!=='object')return null;
+ let n=0;for(const k in r){const v=r[k];if(!/^((srs|step|essay|err|spk|read|dic|w|rev)_[\w-]+|goal|mode)$/.test(k)||!v||typeof v!=='object'||Array.isArray(v)||!Number.isFinite(v.at))continue;const at=Math.min(v.at,Date.now());if(D[k]&&at<=(D[k].at||0))continue;
+  D[k]={...v,at};n++;push(k)}
+ loadWords();local();return n};
+const transfer=()=>{const say2=t=>{moveMsg=t;out.textContent=t},out=h('p',{role:'status'},moveMsg),pack=()=>JSON.stringify({app:'ielts-21-ngay',tienDo:D});
+ const take=t=>{const n=takeIn(t);if(n===null)return say2('Nội dung này không phải tiến độ của web. Hãy chọn đúng file tien-do-21-ngay, hoặc dán đủ cả đoạn chữ.');moveMsg=n?`Đã nhập ${n} mục mới hơn.`:'Tiến độ ở đây đã đủ, không có mục nào mới hơn.';route();document.querySelector('.move')?.scrollIntoView({block:'center'})};
+ const file=h('input',{type:'file',id:'tdfile',accept:'.json,application/json',hidden:true,onchange:e=>{const f=e.target.files[0];if(f)f.text().then(take)}}),ta=h('textarea',{id:'tdtext',rows:3,'aria-label':'Dán đoạn chữ tiến độ',placeholder:'Hoặc dán đoạn chữ đã chép vào đây'});
+ return h('details',{class:'tbl move',open:!!moveMsg},h('summary',{},window.APP?'Cập nhật bài và chuyển tiến độ':'Chuyển tiến độ sang máy khác hoặc app Windows'),
+  window.APP&&h('div',{class:'btns'},h('button',{class:'main',onclick:async e=>{const b=e.currentTarget;b.disabled=true;say2('Đang tải bài mới, chờ chút.');const r=await APP.update();say2(r.msg);if(r.fresh)location.reload();else b.disabled=false}},'Cập nhật bài mới')),
+  h('p',{},'Xuất ở nơi đang có tiến độ, rồi nhập ở nơi mới. Hai bên có cùng một mục thì mục học gần hơn được giữ. Bản ghi âm không nằm trong file này.'),
+  h('div',{class:'btns'},!window.claude?.use&&h('button',{class:'soft',onclick:()=>{const u=URL.createObjectURL(new Blob([pack()],{type:'application/json'}));const d=new Date;h('a',{href:u,download:`tien-do-21-ngay-${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}.json`}).click();setTimeout(()=>URL.revokeObjectURL(u),5e3);say2('Đã lưu file tien-do-21-ngay vào thư mục Tải xuống.')}},'Xuất ra file'),
+   h('button',{class:'soft',onclick:()=>navigator.clipboard.writeText(pack()).then(()=>say2('Đã chép. Mở nơi mới và dán vào ô bên dưới.'),()=>{ta.value=pack();ta.focus();ta.select();say2('Trình duyệt chặn chép tự động. Đoạn chữ đã hiện trong ô bên trên, bấm Ctrl+C để chép.')})},'Chép dạng chữ'),
+   h('button',{class:'soft',onclick:()=>file.click()},'Nhập từ file')),file,ta,h('div',{class:'btns'},h('button',{class:'soft',onclick:()=>ta.value.trim()?take(ta.value):say2('Ô đang trống. Hãy dán đoạn chữ vào trước.')},'Nhập đoạn đã dán')),out)};
 const home=()=>{const n=nextOf(),d=due().length,errs=allErr().slice(-3);
  return [h('section',{class:'band hero'},h('div',{class:'in'},
   h('div',{},h('h1',{},n?`Ngày ${n[0].n}: ${n[1][1].toLowerCase()}`:'Bạn đã học hết các ngày đã có'),h('p',{},n?n[0].name+'. '+n[0].goal:'Ôn cụm từ và xem lại sổ lỗi trong lúc chờ các ngày tiếp theo.'),
    h('div',{class:'btns'},n&&h('button',{class:'hi',onclick:()=>openStep(n[0],n[1][0])},nDone(n[0])?'Học tiếp':'Bắt đầu'),n&&h('button',{class:'ghost',onclick:()=>go('day-'+n[0].n)},'Xem cả ngày'),d>0&&h('button',{class:'ghost',onclick:()=>go('review')},`Ôn ${d} cụm đến hạn`)),h('p',{class:'cd'},toExam()>0?`Còn ${toExam()} ngày tới ngày thi.`+(D.goal.band?` Mục tiêu band ${D.goal.band}.`:''):h('a',{href:'#progress'},'Đặt ngày thi và band mục tiêu'))),
   h('div',{class:'paper'},errs.length?[h('p',{class:'t'},'Lỗi đang theo dõi:'),errs.map(e=>h('p',{},e.t))]:[h('p',{class:'bad'},'Reading của em yếu.'),h('p',{class:'pen'},'yếu chỗ nào?'),h('p',{},'Em ',h('mark',{},'chọn False'),' khi bài không hề nhắc tới.')]))),
   h('section',{class:'band'},h('div',{class:'in weeks'},h('ul',{class:'lgd','aria-label':'Màu theo kỹ năng chính của ngày'},Object.keys(FAM).map(k=>h('li',{class:'k-'+k},FAM[k]))),WEEKS.map(([a,b],w)=>h('div',{class:'wk'},h('h2',{},a,h('small',{},b)),h('div',{class:'grid7'},PLAN.slice(w*7,w*7+7).map(([k,name])=>{const x=day(k);return x?h('a',{class:'d k-'+FOCUS[k-1]+(n&&n[0]===x?' cur':''),href:'#day-'+k},h('b',{},String(k)),h('span',{},name),h('small',{class:'pc'},`${nDone(x)}/${STEPS.length} · ${pct(nDone(x),STEPS.length)}`),seg(x)):h('div',{class:'d off k-'+FOCUS[k-1]},h('b',{},String(k)),h('span',{},name),h('small',{},'Đang soạn'))})))))),
-  h('section',{class:'band foot'},h('div',{class:'in'},h('p',{class:'save'},saveMsg),h('p',{},'Bài đọc, đề và cụm từ lấy từ lộ trình IELTS Marathon 21 ngày của The Forum Center. Phần giải thích và hình được soạn mới. Lộ trình không có phần Listening.')))]};
+  h('section',{class:'band foot'},h('div',{class:'in'},h('p',{class:'save'},saveMsg),transfer(),h('p',{},'Bài đọc, đề và cụm từ lấy từ lộ trình IELTS Marathon 21 ngày của The Forum Center. Phần giải thích và hình được soạn mới. Lộ trình không có phần Listening.')))]};
 
 const MODES=['60 phút','90 phút','150 phút'];
 const dayView=d=>{const cur=STEPS.find(s=>!done(d,s[0]));let m=D.mode?.v??1;const list=h('div',{class:'steps'}),pick=h('div',{class:'mode',role:'group','aria-label':'Thời gian học hôm nay'});
@@ -296,7 +311,7 @@ addEventListener('hashchange',route);addEventListener('keydown',e=>onKey&&!e.isC
 loadWords();if(location.hostname==='localhost'){window.__sess=()=>sess;window.dictTest=d=>dictOf(d).slice(0,[5,8,12][D.mode?.v??1])}
 const start=s=>{if(s?.sess?.q?.length){sess=s.sess;renderSess()}else route()};
 window.claude?.hot?.snapshot?.(()=>({sess}));window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data);
-const here=()=>setSave(local()?'Đang lưu trên máy này':'Trình duyệt đang chặn lưu, tiến độ sẽ mất khi đóng trang');here();
+const here=()=>setSave(local()?window.APP?.msg||'Đang lưu trên máy này':'Trình duyệt đang chặn lưu, tiến độ sẽ mất khi đóng trang');here();if(window.APP){APP.onsave=setSave;if(APP.ask){sample=APP.ask;$$('.askbox').forEach(b=>b._draw())}}
 if(window.claude?.use){claude.use('sample').then(s=>{sample=s;$$('.askbox').forEach(b=>b._draw())}).catch(()=>{});
 (async()=>{try{const [db,user]=await Promise.all([claude.use('db'),claude.use('user')]),id=user&&await user.id();if(!db||!id)return;remote=db.collection('data/users/'+id);
   remote.onSnapshot(s=>{let ch=false;const seen=new Set;for(const d of s.docs){seen.add(d.id);const v=d.data();if(!D[d.id]||(v.at||0)>(D[d.id].at||0)){D[d.id]={...v};ch=true;if(liveTa?.id===d.id&&!liveTa.dirty)liveTa.ta.value=v.t||''}}
